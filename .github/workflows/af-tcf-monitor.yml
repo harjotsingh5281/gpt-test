@@ -1,0 +1,40 @@
+name: AF TCF Canada - Dec 11 Mississauga
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Check page without alerts or state changes
+        type: boolean
+        required: true
+        default: true
+  push:
+    paths:
+      - 'monitor_af_129615.py'
+      - '.github/workflows/af-tcf-monitor.yml'
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: af-tcf-129615
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      DRY_RUN: ${{ (github.event_name != 'workflow_dispatch' || inputs.dry_run) && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate exam identity and availability parser
+        run: python monitor_af_129615.py --self-test
+      - run: pip install -r requirements.txt
+      - run: python -m playwright install --with-deps chromium
+      - name: Read public AF registration page
+        run: python monitor_af_129615.py
