@@ -1,4 +1,4 @@
-name: AF TCF Canada - Dec 11 Mississauga
+name: AF TCF Canada - January 2027
 on:
   workflow_dispatch:
     inputs:
@@ -7,34 +7,65 @@ on:
         type: boolean
         required: true
         default: true
+  schedule:
+    - cron: '*/5 * * * *'
   push:
     paths:
-      - 'monitor_af_129615.py'
+      - 'monitor_af_january.py'
       - '.github/workflows/af-tcf-monitor.yml'
 
 permissions:
   contents: read
   issues: write
+  actions: read
 
 concurrency:
-  group: af-tcf-129615
+  group: af-tcf-january-2027
   cancel-in-progress: false
 
 jobs:
   scan:
     runs-on: ubuntu-24.04
-    timeout-minutes: 4
+    timeout-minutes: 5
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      DRY_RUN: ${{ (github.event_name != 'workflow_dispatch' || inputs.dry_run) && '1' || '0' }}
+      DRY_RUN: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run) && '1' || '0' }}
     steps:
+      - name: Check window and avoid duplicate fallback poll
+        id: guard
+        env:
+          EVENT: ${{ github.event_name }}
+        shell: bash
+        run: |
+          run=true
+          if [[ "$(TZ=America/Toronto date +%F)" > "2027-01-31" ]]; then
+            run=false
+          elif [[ "$EVENT" == schedule ]]; then
+            if data=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/af-tcf-monitor.yml/runs?event=workflow_dispatch&per_page=1"); then
+              if echo "$data" | python -c 'import json,sys,datetime as d; runs=json.load(sys.stdin)["workflow_runs"]; cutoff=d.datetime.now(d.timezone.utc)-d.timedelta(minutes=3); sys.exit(0 if runs and d.datetime.fromisoformat(runs[0]["created_at"].replace("Z","+00:00"))>cutoff and (runs[0]["status"]!="completed" or runs[0]["conclusion"]=="success") else 1)'; then
+                echo "Recent Google/manual dispatch; skipping redundant fallback."
+                run=false
+              fi
+            fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
+        if: steps.guard.outputs.run == 'true'
       - uses: actions/setup-python@v5
+        if: steps.guard.outputs.run == 'true'
         with:
           python-version: '3.12'
+          cache: pip
       - name: Validate exam identity and availability parser
-        run: python monitor_af_129615.py --self-test
-      - run: pip install -r requirements.txt
-      - run: python -m playwright install --with-deps chromium
-      - name: Read public AF registration page
-        run: python monitor_af_129615.py
+        if: steps.guard.outputs.run == 'true'
+        run: python monitor_af_january.py --self-test
+      - name: Install browser automation
+        if: steps.guard.outputs.run == 'true'
+        run: |
+          pip install -r requirements.txt
+          if ! command -v google-chrome >/dev/null; then
+            python -m playwright install --with-deps chromium
+          fi
+      - name: Read public January registration listings and log changes
+        if: steps.guard.outputs.run == 'true'
+        run: python monitor_af_january.py
