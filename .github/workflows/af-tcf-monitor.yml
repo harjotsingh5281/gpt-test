@@ -1,4 +1,4 @@
-name: AF TCF Canada - January 2027
+name: AF TCF Canada - January and February 2027
 on:
   workflow_dispatch:
     inputs:
@@ -38,7 +38,7 @@ jobs:
         shell: bash
         run: |
           run=true
-          if [[ "$(TZ=America/Toronto date +%F)" > "2027-01-31" ]]; then
+          if [[ "$(TZ=America/Toronto date +%F)" > "2027-02-28" ]]; then
             run=false
           elif [[ "$EVENT" == schedule ]]; then
             if data=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/af-tcf-monitor.yml/runs?event=workflow_dispatch&per_page=1"); then
@@ -66,6 +66,6 @@ jobs:
           if ! command -v google-chrome >/dev/null; then
             python -m playwright install --with-deps chromium
           fi
-      - name: Read public January registration listings and log changes
+      - name: Read public January and February registration listings and log changes
         if: steps.guard.outputs.run == 'true'
         run: python monitor_af_january.py
