@@ -4,7 +4,7 @@ const AF_JAN_CONFIG = Object.freeze({
   repo: 'harjotsingh5281/gpt-test',
   workflow: 'af-tcf-monitor.yml',
   timezone: 'America/Toronto',
-  deadline: '2027-01-31'
+  deadline: '2027-02-28'
 });
 function afJanToken_() {
   const token = PropertiesService.getScriptProperties().getProperty('GITHUB_PAT');
@@ -22,15 +22,15 @@ function uninstallAfJanuaryTrigger() {
 function installAfJanuaryTrigger() {
   afJanToken_();
   uninstallAfJanuaryTrigger();
-  if (afJanExpired_()) { Logger.log('January window ended.'); return; }
+  if (afJanExpired_()) { Logger.log('January–February window ended.'); return; }
   ScriptApp.newTrigger('checkAfJanuaryTcf').timeBased().everyMinutes(1).create();
-  Logger.log('January trigger installed; one-minute dispatch attempts.');
+  Logger.log('January–February trigger installed; one-minute dispatch attempts.');
   checkAfJanuaryTcf();
 }
 function checkAfJanuaryTcf() {
   if (afJanExpired_()) {
     uninstallAfJanuaryTrigger();
-    Logger.log('January window ended; trigger removed.');
+    Logger.log('January–February window ended; trigger removed.');
     return;
   }
   const lock = LockService.getScriptLock();
@@ -50,7 +50,7 @@ function checkAfJanuaryTcf() {
     });
     if (![200,204].includes(response.getResponseCode())) throw new Error('Dispatch HTTP '+response.getResponseCode());
     PropertiesService.getScriptProperties().setProperty('AF_JAN_LAST_ACCEPTED_UTC',new Date().toISOString());
-    Logger.log('January dispatch accepted; confirm scan in Actions.');
+    Logger.log('January–February dispatch accepted; confirm scan in Actions.');
   } finally { lock.releaseLock(); }
 }
 function afJanuaryStatus() {
