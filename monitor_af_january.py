@@ -1,4 +1,4 @@
-"""Read-only Alliance Francaise Toronto January 2027 TCF Canada monitor."""
+"""Read-only Alliance Francaise Toronto January–February 2027 TCF Canada monitor."""
 import json
 import os
 import re
@@ -11,13 +11,14 @@ from urllib.parse import urljoin, urlparse
 from monitor import api, create_issue
 
 TZ = ZoneInfo("America/Toronto")
-START, END = date(2027, 1, 1), date(2027, 1, 31)
+START, END = date(2027, 1, 1), date(2027, 2, 28)
 URL = ("https://anc.ca.apm.activecommunities.com/aftoronto/activity/search?"
        "days_of_week=0000000&activity_select_param=0&activity_category_ids=30"
-       "&date_before=2027-01-31&date_after=2027-01-01"
+       "&date_before=2027-02-28&date_after=2027-01-01"
        "&site_ids=1&site_ids=5&site_ids=4&site_ids=3&site_ids=6&site_ids=2&viewMode=list")
 DETAIL = "https://anc.ca.apm.activecommunities.com/aftoronto/activity/search/detail/"
-STATE_TITLE = "[AF TCF Jan 2027] Availability history and state"
+LEGACY_STATE_TITLE = "[AF TCF Jan 2027] Availability history and state"
+STATE_TITLE = "[AF TCF Jan–Feb 2027] Availability history and state"
 MARKER = "AF_JAN_STATE_V1:"
 TITLE = re.compile(r"\bE-TCF\s+CANADA\s*[-–]\s*4 modules\b", re.I)
 CODE = re.compile(r"\bSCTCFC\d{6}(?:-[A-Z0-9]+)?\b", re.I)
@@ -65,7 +66,7 @@ def scan():
             if not resp or resp.status >= 400:
                 raise RuntimeError("Listing HTTP " + str(resp.status if resp else "unknown"))
             page.locator(".activity-results-header__total").wait_for(timeout=30000)
-            page.wait_for_function("() => /Jan(?:uary)?\\s+1,?\\s+2027\\s*[-–]\\s*Jan(?:uary)?\\s+31,?\\s+2027/i.test(document.body.innerText)", timeout=15000)
+            page.wait_for_function("() => /Jan(?:uary)?\\s+1,?\\s+2027\\s*[-–]\\s*Feb(?:ruary)?\\s+28,?\\s+2027/i.test(document.body.innerText)", timeout=15000)
             total_text = page.locator(".activity-results-header__total").inner_text()
             m = re.search(r"Found\s+(\d+)\s+matching", total_text, re.I)
             if not m:
@@ -177,7 +178,7 @@ def state_get():
     for page in range(1, 21):
         issues = api("GET", f"/issues?state=all&per_page=100&page={page}")
         for issue in issues:
-            if issue["title"] == STATE_TITLE and "pull_request" not in issue:
+            if issue["title"] in (STATE_TITLE, LEGACY_STATE_TITLE) and "pull_request" not in issue:
                 raw = (issue.get("body") or "").split(MARKER,1)
                 if len(raw) != 2:
                     raise RuntimeError("Invalid history state")
@@ -187,14 +188,14 @@ def state_get():
     raise RuntimeError("History issue search limit reached")
 
 def state_save(number, state):
-    body = ("January 1–31, 2027, all TCF Canada four-module sessions across Alliance Française Toronto sites.\n"
+    body = ("January 1–February 28, 2027, all TCF Canada four-module sessions across Alliance Française Toronto sites.\n"
             "Changes are recorded below in issue comments. Times are Toronto local time. No reservation is made.\n"
             "An opening/disappearance is an observation, not proof of a cancellation or exact release time.\n"
             "Successful unchanged checks are logged in workflow runs. This is machine state; do not edit.\n\n"
             + MARKER + json.dumps(state, sort_keys=True, ensure_ascii=False))
     if number is None:
         return api("POST", "/issues", {"title":STATE_TITLE,"body":body})["number"]
-    api("PATCH",f"/issues/{number}",{"body":body})
+    api("PATCH",f"/issues/{number}",{"title":STATE_TITLE,"body":body})
     return number
 
 def record(number, body):
@@ -207,6 +208,9 @@ def main():
         body = "E-TCF CANADA - 4 modules #"+code+" Jan 11, 2027"
         button = {"visible":True,"text":"Enroll Now","label":"Enroll Now","disabled":False}
         assert exam_date(code) == day
+        assert START <= exam_date("SCTCFC280227-MS") <= END
+        assert exam_date("SCTCFC010327-MS") > END
+        assert date(2027,2,28) in dates("February 28, 2027")
         assert classify(body,[button],code,day) == "OPEN"
         assert classify(body+" Course is full",[button],code,day) == "FULL_OR_CLOSED"
         assert classify(body,[dict(button,label="Full undefined")],code,day) == "FULL_OR_CLOSED"
@@ -240,7 +244,7 @@ def main():
         state["failures"] = state.get("failures",0)+1
         state["last_failed"] = stamp()
         if state["failures"] >= 3 and not state.get("reported"):
-            create_issue("[AF TCF Jan 2027] Monitoring failure", "Three consecutive failed scans; availability remains UNKNOWN, not full.\n\n"+str(exc)[:600]+"\n\n"+URL)
+            create_issue("[AF TCF Jan–Feb 2027] Monitoring failure", "Three consecutive failed scans; availability remains UNKNOWN, not full.\n\n"+str(exc)[:600]+"\n\n"+URL)
             state["reported"] = True
         state_save(number,state)
         raise
@@ -249,6 +253,7 @@ def main():
     added = sorted(set(opened)-set(old),key=lambda k:opened[k]["date"])
     removed = sorted(set(old)-set(opened),key=lambda k:old[k]["date"])
     initial = not state.get("baseline")
+    scope_changed = state.get("scope_end") != END.isoformat()
     recovered = bool(state.get("failures"))
     print(f"{stamp()} | available={len(opened)} | newly observed={len(added)} | no longer observed={len(removed)}",flush=True)
     def line(k, data):
@@ -257,20 +262,22 @@ def main():
     if added:
         lines = [line(k,opened) + (" (reopened)" if k in ever else " (first observed)") for k in added]
         all_lines = [line(k,opened)+"\n  "+opened[k]["summary"] for k in sorted(opened,key=lambda k:opened[k]["date"])]
-        link = create_issue(f"[AF TCF JAN SLOT] {len(added)} new or reopened; {len(opened)} available",
+        link = create_issue(f"[AF TCF JAN–FEB SLOT] {len(added)} new or reopened; {len(opened)} available",
             f"Observed at **{stamp()}** (Toronto time).\n\n### New or reopened\n"+"\n".join(lines)
-            +"\n\n### All observed available January sessions\n"+"\n".join(all_lines)
-            +"\n\n[January calendar]("+URL+")\n\nAvailability may change; book manually. No seat reserved.")
+            +"\n\n### All observed available January–February sessions\n"+"\n".join(all_lines)
+            +"\n\n[January–February calendar]("+URL+")\n\nAvailability may change; book manually. No seat reserved.")
         print("ALERT:",link)
-    if initial or added or removed or recovered:
+    if initial or added or removed or recovered or scope_changed:
         event = [f"**{stamp()} — Toronto time**", f"Groups: {groups}; session cards: {cards}; observed available: {len(opened)}."]
         if initial:
             event.append("Initial successful baseline.")
+        if scope_changed:
+            event.append("Monitoring window extended through February 28, 2027; first observations of February do not establish when the slots were released.")
         if recovered:
             event.append("Recovered after failed checks; transition timing may be less precise.")
         event.extend(line(k,opened)+(" — reopened" if k in ever else " — first observed available") for k in added)
         event.extend(line(k,old)+" — no longer observed available" for k in removed)
-        state.update(open=opened,ever=sorted(ever|set(opened)),baseline=True,failures=0,reported=False,last_change=stamp())
+        state.update(open=opened,ever=sorted(ever|set(opened)),baseline=True,scope_end=END.isoformat(),failures=0,reported=False,last_change=stamp())
         number = state_save(number,state)
         record(number,"\n\n".join(event))
 
