@@ -1,4 +1,4 @@
-name: AF TCF Canada - January and February 2027
+name: TCF Canada AF and GBLC - January and February 2027
 on:
   workflow_dispatch:
     inputs:
@@ -12,6 +12,7 @@ on:
   push:
     paths:
       - 'monitor_af_january.py'
+      - 'monitor_gblc_janfeb.py'
       - '.github/workflows/af-tcf-monitor.yml'
 
 permissions:
@@ -25,9 +26,19 @@ concurrency:
 
 jobs:
   scan:
+    name: Scan ${{ matrix.centre }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - centre: Alliance Francaise
+            script: monitor_af_january.py
+          - centre: GB Language Centre
+            script: monitor_gblc_janfeb.py
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
+      MONITOR_SCRIPT: ${{ matrix.script }}
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       DRY_RUN: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run) && '1' || '0' }}
     steps:
@@ -58,7 +69,7 @@ jobs:
           cache: pip
       - name: Validate exam identity and availability parser
         if: steps.guard.outputs.run == 'true'
-        run: python monitor_af_january.py --self-test
+        run: python "$MONITOR_SCRIPT" --self-test
       - name: Install browser automation
         if: steps.guard.outputs.run == 'true'
         run: |
@@ -68,4 +79,4 @@ jobs:
           fi
       - name: Read public January and February registration listings and log changes
         if: steps.guard.outputs.run == 'true'
-        run: python monitor_af_january.py
+        run: python "$MONITOR_SCRIPT"
