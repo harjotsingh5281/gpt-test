@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import sys
+import time
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 from monitor import api, create_issue, CARD, PILL, TIME, DEADLINE, MONTHS, CheckError
@@ -13,13 +14,31 @@ TZ = ZoneInfo("America/Toronto")
 START, END = date(2027, 1, 1), date(2027, 2, 28)
 STATE_TITLE = "[GBLC TCF Jan–Feb 2027] Public availability history and state"
 MARKER = "GBLC_JAN_FEB_2027_STATE_V1:"
+# Public notice observed in the live booking site on Dec 26.
+MAINTENANCE_START = datetime(2026, 12, 26, 21, 0, tzinfo=TZ)
+MAINTENANCE_END = datetime(2026, 12, 27, 3, 0, tzinfo=TZ)
+
+class IncompleteCalendar(CheckError):
+    """A loaded page whose selected filter or calendar is still inconsistent."""
+
+def maintenance(now):
+    return MAINTENANCE_START <= now < MAINTENANCE_END
+
+def summary(message):
+    print(message, flush=True)
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if path:
+        with open(path,"a",encoding="utf-8") as f:
+            f.write("GBLC: " + message + "\n\n")
 
 def stamp():
     return datetime.now(TZ).isoformat(timespec="seconds")
 
 def parse(body, buttons, today):
-    if not re.search(r"\bTCF Canada\s*[-–]\s*Computer\b", body, re.I):
+    if not re.search(r"(?m)^\s*Test\s*\n\s*TCF Canada\s*[-–]\s*Computer\s*\n\s*Toronto\s*(?:\n|$)", body, re.I):
         raise CheckError("TCF Canada Computer selection not verified")
+    if re.search(r"\bTEF Canada(?:\s*\([^\n]*\))?\s+\d+\s+Group Test Time", body, re.I):
+        raise CheckError("Mixed TEF/TCF results; filter still loading")
     cards = list(CARD.finditer(body))
     if not cards:
         raise CheckError("No recognizable examination cards; availability unknown")
@@ -29,6 +48,8 @@ def parse(body, buttons, today):
         if m:
             key = (MONTHS[m["month"].lower()], int(m["day"]))
             pills[key] = max(pills.get(key, 0), int(m["seats"]))
+    if not pills:
+        raise CheckError("Date buttons have not loaded")
     slots = {}
     for i, m in enumerate(cards):
         day = date(int(m["year"]), MONTHS[m["month"].lower()], int(m["day"]))
@@ -82,18 +103,37 @@ def scan():
                 raise CheckError("GBLC HTTP " + str(response.status if response else "unknown"))
             if "/book-now/choose-date" not in page.url:
                 raise CheckError("Unexpected page or redirect; do not treat as availability")
-            page.wait_for_function("() => document.body.innerText.includes('Group Test Time')", timeout=25000)
-            # The calendar and individual cards may hydrate separately.
-            page.wait_for_function("() => Array.from(document.querySelectorAll('button')).some(b => /\\d+\\s+Slots?\\s*$/i.test(b.innerText.trim()))", timeout=10000)
-            body = page.locator("body").inner_text()
-            buttons = page.locator("button").all_inner_texts()
-            # Non-eligible public-page cards are not alerts; write only public diagnostic text on parser errors.
-            try:
-                return parse(body, buttons, datetime.now(TZ).date())
-            except CheckError:
-                print("Public page sample:",repr(body[:2500]),flush=True)
-                print("Date buttons:",repr([x for x in buttons if "Slots" in x][:20]),flush=True)
-                raise
+            # The page hydrates filters, date pills and session cards independently.
+            # Read all public DOM evidence in ONE snapshot, then require two valid,
+            # consecutive observations. Polling the DOM does not make another HTTP request.
+            stop = time.monotonic()+25
+            previous = None
+            last_reason = "calendar not yet loaded"
+            last_body = ""
+            last_buttons = []
+            while time.monotonic() < stop:
+                snapshot = page.evaluate("""() => ({
+                    body: document.body ? document.body.innerText : '',
+                    buttons: Array.from(document.querySelectorAll('button'))
+                        .filter(b => b.getClientRects().length > 0)
+                        .map(b => b.innerText || '')
+                })""")
+                last_body, last_buttons = snapshot["body"],snapshot["buttons"]
+                try:
+                    result = parse(last_body,last_buttons,datetime.now(TZ).date())
+                    fingerprint = (json.dumps(result[0],sort_keys=True), result[1],
+                                   tuple(sorted(" ".join(x.split()) for x in last_buttons if PILL.fullmatch(" ".join(x.split())))))
+                    if fingerprint == previous:
+                        return result
+                    previous = fingerprint
+                    last_reason = "valid calendar, confirming stable snapshot"
+                except CheckError as exc:
+                    previous = None
+                    last_reason = str(exc)
+                page.wait_for_timeout(1000)
+            print("Public page sample:",repr(last_body[:2500]),flush=True)
+            print("Date buttons:",repr([x for x in last_buttons if "Slots" in x][:20]),flush=True)
+            raise IncompleteCalendar("No stable calendar in 25 seconds: " + last_reason)
         finally:
             ctx.close()
             browser.close()
@@ -127,7 +167,9 @@ def line(slot):
 
 def self_test():
     body = """Choose Date
+Test
 TCF Canada - Computer
+Toronto
 TCF Canada
 Group Test Time
 2
@@ -166,7 +208,21 @@ FRI 26 Feb 2027"""
         pass
     else:
         raise AssertionError("Waitlist must not alert")
-    print("GBLC parser tests passed",flush=True)
+    # Regression cases: the actual failures on Dec 26 were an All/TEF filter,
+    # a filtered page without cards, or a temporarily empty date strip.
+    for incomplete, controls in [(body.replace("TCF Canada - Computer", "All"),buttons),
+                                 ("Choose Date\nTest\nTCF Canada - Computer\nToronto",buttons),
+                                 (body,[])]:
+        try:
+            parse(incomplete,controls,date(2026,12,25))
+        except CheckError:
+            pass
+        else:
+            raise AssertionError("Incomplete calendar must remain unknown")
+    assert maintenance(datetime(2026,12,26,21,0,tzinfo=TZ))
+    assert maintenance(datetime(2026,12,27,2,59,tzinfo=TZ))
+    assert not maintenance(datetime(2026,12,27,3,0,tzinfo=TZ))
+    print("GBLC parser and incomplete-load/maintenance regression tests passed",flush=True)
 
 def main():
     if "--self-test" in sys.argv:
@@ -176,10 +232,20 @@ def main():
         print("Window ended; no website request.")
         return
     if os.environ.get("DRY_RUN")=="1":
+        if maintenance(datetime.now(TZ)):
+            summary("Scheduled maintenance — dry run skipped; availability unknown.")
+            return
         slots,cards=scan()
         print(f"DRY RUN: {cards} cards, {len(slots)} public sessions: {json.dumps(slots)}",flush=True)
         return
     number,state=state_get()
+    if maintenance(datetime.now(TZ)):
+        summary("Scheduled website maintenance (Dec 26 9 PM–Dec 27 3 AM EST); no GBLC request, availability unknown.")
+        if not state.get("maintenance_paused"):
+            state["maintenance_paused"]=True
+            number=state_save(number,state)
+            api("POST",f"/issues/{number}/comments",{"body":f"**{stamp()}** — monitoring paused during GBLC published maintenance. Previous availability retained; no claim of closure."})
+        return
     # Reduce load when the site is unavailable; no attempts to bypass restrictions.
     if state.get("failures",0)>=3 and state.get("last_failed"):
         age=(datetime.now(TZ)-datetime.fromisoformat(state["last_failed"])).total_seconds()
@@ -196,14 +262,19 @@ def main():
                 f"Three consecutive failed public calendar checks. Prior availability retained as unknown, not full.\n\n{str(exc)[:500]}\n\n{URL}")
             state["reported"]=True
         state_save(number,state)
+        if isinstance(exc, IncompleteCalendar) and state["failures"] < 3:
+            # A bounded, transient website hydration failure is explicitly unknown.
+            # Escalate persistent failures rather than hiding a broken monitor.
+            summary("::warning::GBLC calendar temporarily incomplete; prior state retained; next scheduled scan will retry. "+str(exc))
+            return
         raise
     old=state.get("open",{})
     ever=set(state.get("ever",[]))
     added=sorted(set(slots)-set(old))
     removed=sorted(set(old)-set(slots))
     initial=not state.get("baseline")
-    recovered=bool(state.get("failures"))
-    print(f"{stamp()} | cards={cards} | public available={len(slots)} | new={len(added)} | gone={len(removed)}",flush=True)
+    recovered=bool(state.get("failures") or state.get("maintenance_paused"))
+    summary(f"{stamp()} | cards={cards} | public available={len(slots)} | new={len(added)} | gone={len(removed)}")
     if added:
         highlights="\n".join(line(slots[k])+(" (reopened)" if k in ever else " (first observed)") for k in added)
         all_slots="\n".join(line(slots[k]) for k in sorted(slots))
@@ -222,6 +293,7 @@ def main():
             events.append("Recovered after errors; observation gap possible.")
         events.extend(line(slots[k])+(" — reopened" if k in ever else " — first observed") for k in added)
         events.extend(line(old[k])+" — no longer publicly observed" for k in removed)
+        state.pop("maintenance_paused",None)
         state.update(open=slots,ever=sorted(ever|set(slots)),baseline=True,failures=0,reported=False,last_change=stamp())
         number=state_save(number,state)
         api("POST",f"/issues/{number}/comments",{"body":"\n\n".join(events)})
